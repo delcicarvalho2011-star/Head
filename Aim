@@ -1,0 +1,252 @@
+--// CONFIGURAÇÕES BÁSICAS
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+local LocalPlayer = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+
+-- Tecla para ativar o Aim Assist (exemplo: botão direito do mouse)
+local AIM_KEY = Enum.UserInputType.MouseButton2
+
+-- Estado
+local aimEnabled = true
+local aimPartName = "Head" -- "Head" ou "Torso"
+
+local espEnabled_Box = false
+local espEnabled_Line = false
+local espEnabled_Health = false
+local espEnabled_Skeleton = false
+
+-- Tabela para armazenar ESPs criados
+local espData = {}
+
+--// FUNÇÕES ÚTEIS
+
+-- Retorna o HumanoidRootPart e Humanoid de um character
+local function getCharacterInfo(character)
+    if not character then return nil, nil end
+    local hrp = character:FindFirstChild("HumanoidRootPart")
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    if hrp and humanoid then
+        return hrp, humanoid
+    end
+    return nil, nil
+end
+
+-- Verifica se o player é um inimigo (ajuste essa lógica para seu jogo)
+local function isEnemy(player)
+    if player == LocalPlayer then return false end
+    -- Exemplo simples: todo mundo é "inimigo"
+    return true
+end
+
+-- Calcula o inimigo mais próximo da mira
+local function getClosestTargetToCrosshair()
+    local closestPlayer = nil
+    local closestDist = math.huge
+
+    for _, plr in pairs(Players:GetPlayers()) do
+        if isEnemy(plr) and plr.Character then
+            local hrp, humanoid = getCharacterInfo(plr.Character)
+            if hrp and humanoid and humanoid.Health > 0 then
+                local part = plr.Character:FindFirstChild(aimPartName) or hrp
+                local pos, onScreen = Camera:WorldToViewportPoint(part.Position)
+                if onScreen then
+                    local mousePos = UserInputService:GetMouseLocation()
+                    local dist = (Vector2.new(pos.X, pos.Y) - mousePos).Magnitude
+                    if dist < closestDist then
+                        closestDist = dist
+                        closestPlayer = plr
+                    end
+                end
+            end
+        end
+    end
+
+    return closestPlayer
+end
+
+-- Faz o "aim grudar" no alvo
+local function aimAtTarget(targetPlayer)
+    if not targetPlayer or not targetPlayer.Character then return end
+    local character = targetPlayer.Character
+    local part = character:FindFirstChild(aimPartName) or character:FindFirstChild("HumanoidRootPart")
+    if not part then return end
+
+    -- Muda a CFrame da câmera para olhar para a parte escolhida
+    Camera.CFrame = CFrame.new(Camera.CFrame.Position, part.Position)
+end
+
+--// ESP CRIAÇÃO
+
+local function createESPForPlayer(player)
+    if player == LocalPlayer then return end
+    if espData[player] then return end
+
+    espData[player] = {
+        Box = nil,
+        Line = nil,
+        Health = nil,
+        Skeleton = {},
+    }
+end
+
+local function removeESPForPlayer(player)
+    local data = espData[player]
+    if not data then return end
+
+    if data.Box then data.Box:Remove() end
+    if data.Line then data.Line:Remove() end
+    if data.Health then data.Health:Remove() end
+    for _, obj in pairs(data.Skeleton) do
+        if obj then obj:Remove() end
+    end
+
+    espData[player] = nil
+end
+
+-- Cria um Drawing object (para esp) - funciona em executores, mas NÃO no Roblox vanilla.
+-- Caso esteja usando só Studio, você precisará usar SurfaceGuis/BillboardGuis em vez de Drawing.
+local function newDrawing(typ)
+    if Drawing then
+        local obj = Drawing.new(typ)
+        obj.Visible = false
+        obj.Color = Color3.fromRGB(0, 255, 0)
+        obj.Thickness = 1
+        obj.Filled = false
+        return obj
+    end
+    return nil
+end
+
+-- Inicializa ESP para todos os players atuais
+for _, plr in ipairs(Players:GetPlayers()) do
+    if isEnemy(plr) then
+        createESPForPlayer(plr)
+    end
+end
+
+-- Atualiza ESP quando players entram/saem
+Players.PlayerAdded:Connect(function(plr)
+    if isEnemy(plr) then
+        createESPForPlayer(plr)
+    end
+end)
+
+Players.PlayerRemoving:Connect(function(plr)
+    removeESPForPlayer(plr)
+end)
+
+--// LOOP PRINCIPAL (AIM + ESP)
+
+RunService.RenderStepped:Connect(function()
+    -- AIM ASSIST
+    local isKeyDown = UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
+    if aimEnabled and isKeyDown then
+        local target = getClosestTargetToCrosshair()
+        if target then
+            aimAtTarget(target)
+        end
+    end
+
+    -- ESP
+    for plr, data in pairs(espData) do
+        local character = plr.Character
+        local hrp, humanoid = getCharacterInfo(character)
+        if character and hrp and humanoid and humanoid.Health > 0 then
+            local rootPos, onScreen = Camera:WorldToViewportPoint(hrp.Position)
+
+            -- BOX ESP (exemplo 2D, simples)
+            if espEnabled_Box and Drawing then
+                if not data.Box then
+                    data.Box = newDrawing("Square")
+                end
+                local head = character:FindFirstChild("Head")
+                local root = hrp
+
+                if head and root then
+                    local headPos = Camera:WorldToViewportPoint(head.Position + Vector3.new(0, 0.5, 0))
+                    local rootPos2 = Camera:WorldToViewportPoint(root.Position - Vector3.new(0, 3, 0))
+                    local height = (headPos.Y - rootPos2.Y)
+                    local width = height / 2
+
+                    data.Box.Visible = onScreen
+                    if onScreen then
+                        data.Box.Size = Vector2.new(width, height)
+                        data.Box.Position = Vector2.new(headPos.X - width / 2, headPos.Y)
+                        data.Box.Color = Color3.fromRGB(0, 255, 0)
+                        data.Box.Thickness = 1
+                    end
+                end
+            elseif data.Box then
+                data.Box.Visible = false
+            end
+
+            -- LINHA ESP (do centro da tela até o inimigo)
+            if espEnabled_Line and Drawing then
+                if not data.Line then
+                    data.Line = newDrawing("Line")
+                end
+                data.Line.Visible = onScreen
+                if onScreen then
+                    local screenCenter = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
+                    data.Line.From = screenCenter
+                    data.Line.To = Vector2.new(rootPos.X, rootPos.Y)
+                    data.Line.Color = Color3.fromRGB(255, 255, 0)
+                    data.Line.Thickness = 1
+                end
+            elseif data.Line then
+                data.Line.Visible = false
+            end
+
+            -- VIDA (barra simples ao lado da box)
+            if espEnabled_Health and Drawing then
+                if not data.Health then
+                    data.Health = newDrawing("Line")
+                end
+                data.Health.Visible = onScreen
+                if onScreen then
+                    local healthRatio = humanoid.Health / humanoid.MaxHealth
+                    local barHeight = 50
+                    local barX = rootPos.X + 40
+                    local barY1 = rootPos.Y - barHeight / 2
+                    local barY2 = barY1 + barHeight * (1 - healthRatio)
+
+                    data.Health.From = Vector2.new(barX, barY2)
+                    data.Health.To = Vector2.new(barX, barY1 + barHeight)
+                    data.Health.Color = Color3.fromRGB(0, 255, 0)
+                    data.Health.Thickness = 3
+                end
+            elseif data.Health then
+                data.Health.Visible = false
+            end
+
+            -- ESQUELETO (linhas simples ligando algumas partes)
+            if espEnabled_Skeleton and Drawing then
+                -- Este é um exemplo muito simples. Você pode criar várias linhas ligando:
+                -- Head -> Torso -> Left/Right Arm -> Left/Right Leg, etc.
+                -- Por simplicidade, não vou detalhar todas as linhas aqui.
+                -- Você pode usar a mesma ideia da Line, só que ligando partes do corpo.
+            end
+        else
+            -- Se o inimigo estiver morto ou sem character, esconde ESP
+            if data.Box then data.Box.Visible = false end
+            if data.Line then data.Line.Visible = false end
+            if data.Health then data.Health.Visible = false end
+        end
+    end
+end)
+
+--// INPUT PARA TROCAR PARTES (HEAD / TORSO) EXEMPLO
+-- Aqui é só uma troca de tecla para demonstrar. No painel GUI vamos usar botões.
+UserInputService.InputBegan:Connect(function(input, gpe)
+    if gpe then return end
+
+    if input.KeyCode == Enum.KeyCode.H then
+        aimPartName = "Head"
+    elseif input.KeyCode == Enum.KeyCode.T then
+        aimPartName = "Torso" -- certifique que sua parte se chama "Torso" ou "UpperTorso"
+    end
+end)
+
